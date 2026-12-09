@@ -243,6 +243,9 @@ class CameraEngine(QObject):
         self.zoom = 1.0
         self._focus = None      # (x, y) in source pixels, or None = center
         self._crop_rect = None  # (left, top, w, h) of current crop
+        self._pending_crop = None  # (l, r, t, b) applied by the pad probe
+        self._applied_crop = None  # last rect the probe pushed to videocrop
+        self._crop_pad = None
         self.timestamp_on = True
 
         self._rec = None
@@ -351,6 +354,17 @@ class CameraEngine(QObject):
         self._ts = self.pipeline.get_by_name("ts")
         self._meta = self.pipeline.get_by_name("meta")
         self._crop = self.pipeline.get_by_name("crop")
+        # Mutating videocrop properties from the UI thread races the
+        # streaming thread (known basetransform bug: each property set is
+        # non-atomic, so a burst can push half-updated caps and crash or
+        # post "Internal data stream error"). Instead, queue the rect and
+        # apply all four props inside a sink-pad probe — a safe point
+        # between buffers on the streaming thread — and let one probe
+        # firing per frame naturally coalesce rapid wheel events.
+        self._crop_pad = self._crop.get_static_pad("sink")
+        self._crop_pad.add_probe(
+            Gst.PadProbeType.BUFFER, self._on_crop_buffer
+        )
         self._balance = self.pipeline.get_by_name("balance")
         self._vtee = self.pipeline.get_by_name("vtee")
         self._atee = self.pipeline.get_by_name("atee")
@@ -389,6 +403,9 @@ class CameraEngine(QObject):
             self._appsink = self._rvsink = self._rasink = None
             self._ts = self._meta = self._crop = self._balance = None
             self._vtee = self._atee = None
+            self._crop_pad = None
+            self._pending_crop = None
+            self._applied_crop = None
             self._bus = None
         self._bus_timer.stop()
         self._frame_timer.stop()
@@ -429,13 +446,25 @@ class CameraEngine(QObject):
         cx, cy = self._focus if self._focus else (w / 2, h / 2)
         left = max(0, min(w - keep_w, int(round(cx - keep_w / 2))))
         top = max(0, min(h - keep_h, int(round(cy - keep_h / 2))))
-        self._crop.set_property("left", left)
-        self._crop.set_property("right", w - keep_w - left)
-        self._crop.set_property("top", top)
-        self._crop.set_property("bottom", h - keep_h - top)
+        self._pending_crop = (
+            left, w - keep_w - left, top, h - keep_h - top
+        )
         self._crop_rect = (left, top, keep_w, keep_h)
         if self.zoom <= 1.0:
             self._focus = None
+
+    def _on_crop_buffer(self, _pad, _info):
+        """videocrop sink-pad probe (streaming thread): apply the queued
+        crop rect so all four properties change at a safe point."""
+        # Never cleared — the UI thread may write a newer rect at any
+        # moment; dedupe against the last applied one instead.
+        pending = self._pending_crop
+        if pending is None or pending == self._applied_crop:
+            return Gst.PadProbeReturn.OK
+        self._applied_crop = pending
+        for prop, val in zip(("left", "right", "top", "bottom"), pending):
+            self._crop.set_property(prop, val)
+        return Gst.PadProbeReturn.OK
 
     def set_balance(self, prop: str, value: float):
         if getattr(self, "_balance", None):
@@ -613,6 +642,10 @@ class CameraEngine(QObject):
         if not ok:
             return
         try:
+            # guard against a stale buffer delivered with newer caps
+            # during a renegotiation — QImage would read out of bounds
+            if mapinfo.size < w * h * 3:
+                return
             # RGB is a single plane; stride is size/height when tightly packed
             stride = mapinfo.size // h if mapinfo.size % h == 0 else w * 3
             img = QImage(

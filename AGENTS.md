@@ -38,9 +38,14 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python tuxcam.py   # headless testing
   `hw/<devpath>/<ctrlname>`.
 - `tuxcam/v4l2.py` — VIDIOC_QUERYCTRL/G_CTRL/S_CTRL ioctls; multiple
   opens of the device are allowed for controls, works while streaming.
-- Zoom: `videocrop` left/right/top/bottom updated live (renegotiates
-  automatically). `_focus` anchors wheel-zoom to the first pointer
-  position of a gesture; reset when zoom returns to 1.0.
+- Zoom: `videocrop` left/right/top/bottom are NOT set from the UI
+  thread — that's a known GStreamer race (non-atomic props → half-updated
+  caps → "Internal data stream error" / crash on Windows). Instead
+  `_apply_zoom` queues `self._pending_crop` and a BUFFER pad probe on
+  videocrop's sink pad applies all four props on the streaming thread,
+  which also coalesces rapid wheel events to one renegotiation per frame.
+  `_focus` anchors wheel-zoom to the first pointer position of a
+  gesture; reset when zoom returns to 1.0.
 
 ## Testing
 
@@ -130,6 +135,18 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python tuxcam.py   # headless testing
   manually (duplicate glib copies → type-registration crash on start).
   gstlibav is excluded via hooksconfig (avfilter pulls ggml/llama
   DLLs that abort on load). `USERPROFILE` must be exported under msys2
-  bash or pathlib.Path.home() dies inside PyInstaller.
+  bash or pathlib.Path.home() dies inside PyInstaller. The spec builds
+  `console=False` (runw bootloader) — no terminal window on launch;
+  `tuxcam.bat` likewise launches `pythonw.exe` via `start`.
 - Verified on Surface Camera Front: enumerate, 720p preview, mp4 record
   (h264+aac), controls panel (brightness…exposure via DirectShow).
+
+## Conventions / TODO pointers
+
+Shared standards live in `..\app-conventions\` (`theme.md`,
+`update-check.md`, `release-flow.md`).
+
+- Update check (`window.py::_check_updates`) follows `update-check.md`:
+  "✓ up to date" in `update_label` when current, amber link on newer,
+  silent + one retry ~45 s in on failure. Qt uses system TLS — no
+  certifi/VERIFY_X509_STRICT juggling needed.

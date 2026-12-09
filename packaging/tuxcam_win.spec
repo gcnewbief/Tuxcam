@@ -53,7 +53,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=True,  # flip to False for the release build
+    console=False,
     icon=os.path.join(ROOT, "packaging", "tuxcam.ico")
     if os.path.exists(os.path.join(ROOT, "packaging", "tuxcam.ico"))
     else None,

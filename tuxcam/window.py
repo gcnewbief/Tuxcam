@@ -349,6 +349,7 @@ class MainWindow(QMainWindow):
 
         self._load_ui_settings()
         self.refresh_devices()
+        self._upd_retried = False
         QTimer.singleShot(2500, self._check_updates)
 
     # ------------------------------------------------------------------
@@ -694,17 +695,24 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _check_updates(self):
-        """One-shot GitHub releases check; silent on any failure."""
-        self._nam = QNetworkAccessManager(self)
+        """One-shot GitHub releases check. Silent on any failure —
+        one automatic retry ~45 s in (network/VPN may not be up yet
+        at app start), then stop."""
+        if not hasattr(self, "_nam"):
+            self._nam = QNetworkAccessManager(self)
         req = QNetworkRequest(QUrl(RELEASE_API))
         req.setRawHeader(b"User-Agent", f"Tuxcam/{__version__}".encode())
         req.setRawHeader(b"Accept", b"application/vnd.github+json")
+        req.setTransferTimeout(10_000)
         reply = self._nam.get(req)
         reply.finished.connect(lambda: self._on_update_reply(reply))
 
     def _on_update_reply(self, reply):
         reply.deleteLater()
         if reply.error() != QNetworkReply.NoError:
+            if not self._upd_retried:
+                self._upd_retried = True
+                QTimer.singleShot(45_000, self._check_updates)
             return
         try:
             data = json.loads(bytes(reply.readAll().data()).decode("utf-8"))
@@ -714,7 +722,14 @@ class MainWindow(QMainWindow):
         if tag and _ver_tuple(tag) > _ver_tuple(__version__):
             url = str(data.get("html_url") or RELEASES_PAGE)
             self.update_label.setText(
-                f'  <a href="{url}">New version {tag} available</a>')
+                f'  <a href="{url}" style="color:#e0a030">'
+                f"⬇ new version: {tag}</a>")
+            self.update_label.setCursor(Qt.PointingHandCursor)
+            self.update_label.setVisible(True)
+        elif tag:
+            self.update_label.setStyleSheet("color: #3a9a8a;")
+            self.update_label.setText("  ✓ up to date")
+            self.update_label.setCursor(Qt.ArrowCursor)
             self.update_label.setVisible(True)
 
     # ------------------------------------------------------------------
